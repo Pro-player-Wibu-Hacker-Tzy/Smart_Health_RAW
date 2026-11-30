@@ -6,6 +6,15 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Izinkan Smart Health menggunakan lokasi untuk menampilkan posisi Anda dan jarak pada peta."
+        }
+      ],
+      "react-native-maps"
+    ],
     "ios": {
       "supportsTablet": true
     },
