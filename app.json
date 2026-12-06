@@ -13,7 +13,9 @@
           "locationWhenInUsePermission": "Izinkan Smart Health menggunakan lokasi untuk menampilkan posisi Anda dan jarak pada peta."
         }
       ],
-      "react-native-maps"
+      "react-native-maps",
+      "expo-secure-store",
+      "expo-status-bar"
     ],
     "ios": {
       "supportsTablet": true

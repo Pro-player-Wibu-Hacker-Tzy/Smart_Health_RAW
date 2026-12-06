@@ -1,12 +1,15 @@
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Location from 'expo-location';
 
 import { calculateHaversineDistance } from '../utils/locationUtils';
+import { requestLocationAccess } from '../services/permissionService';
 
 const SLOW_DISTANCE_INTERVAL = 5;
 const MODERATE_DISTANCE_INTERVAL = 15;
 const FAST_DISTANCE_INTERVAL = 30;
 
+// Menentukan interval berdasarkan kecepatan pengguna
 export function getAdaptiveDistanceInterval(speedInMetersPerSecond) {
   if (!Number.isFinite(speedInMetersPerSecond) || speedInMetersPerSecond < 1.5) {
     return SLOW_DISTANCE_INTERVAL;
@@ -34,36 +37,44 @@ export function useLocationTracking() {
     SLOW_DISTANCE_INTERVAL,
   );
   const [error, setError] = useState(null);
+
   const previousLocationRef = useRef(null);
 
+  // Memulai pelacakan lokasi
   const startTracking = useCallback(() => {
+    previousLocationRef.current = null;
+    setPermissionStatus('unknown');
     setTrackingRequested(true);
     setPermissionRequestVersion((version) => version + 1);
   }, []);
 
+  // Menghentikan pelacakan lokasi
   const stopTracking = useCallback(() => {
     setTrackingRequested(false);
+    previousLocationRef.current = null;
   }, []);
 
+  // Just-In-Time Runtime Permission
   useEffect(() => {
     if (!trackingRequested) {
       return undefined;
     }
 
     let active = true;
+
     setPermissionStatus('unknown');
     setError(null);
 
     async function requestPermission() {
       try {
-        const permission =
-          await Location.requestForegroundPermissionsAsync();
+        // Menggunakan permission service Milestone 2
+        const granted = await requestLocationAccess();
 
         if (!active) {
           return;
         }
 
-        if (permission.status !== 'granted') {
+        if (!granted) {
           setPermissionStatus('denied');
           setError('Izin lokasi diperlukan untuk menampilkan posisi Anda.');
           return;
@@ -85,6 +96,7 @@ export function useLocationTracking() {
     };
   }, [trackingRequested, permissionRequestVersion]);
 
+  // Subscription pelacakan lokasi
   useEffect(() => {
     if (!trackingRequested || permissionStatus !== 'granted') {
       return undefined;
@@ -107,9 +119,12 @@ export function useLocationTracking() {
             }
 
             const previousLocation = previousLocationRef.current;
+
             const elapsedSeconds = previousLocation
               ? (nextLocation.timestamp - previousLocation.timestamp) / 1000
               : 0;
+
+            // Menghitung estimasi kecepatan menggunakan Haversine
             const estimatedSpeed =
               nextLocation.coords.speed ??
               (previousLocation && elapsedSeconds > 0
@@ -126,10 +141,13 @@ export function useLocationTracking() {
                 : null);
 
             previousLocationRef.current = nextLocation;
+
             setLocation(nextLocation);
+
             setDistanceInterval(
               getAdaptiveDistanceInterval(estimatedSpeed),
             );
+
             setError(null);
           },
           (reason) => {
@@ -153,6 +171,7 @@ export function useLocationTracking() {
 
     subscribeToLocation();
 
+    // Cleanup untuk mencegah memory leak
     return () => {
       active = false;
       subscription?.remove();
