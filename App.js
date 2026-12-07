@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
   useWindowDimensions,
   KeyboardAvoidingView,
@@ -31,6 +30,8 @@ import {
 
 import MedicalDocuments from './src/components/MedicalDocuments';
 import SecureStorageTest from './src/components/SecureStorageTest';
+import AnimatedPressable from './src/components/AnimatedPressable';
+import AlertSkeleton from './src/components/AlertSkeleton';
 
 import {
   getCachedMedicalAlerts,
@@ -71,7 +72,7 @@ export default function App() {
 function SmartHealthApp() {
   const { width, height } = useWindowDimensions();
 
-  const isTablet = width >= 768;
+  const isTablet = Math.min(width, height) >= 768;
   const isLandscape = width > height;
   const isCompact = height < 600;
 
@@ -368,11 +369,14 @@ function SmartHealthApp() {
 
     if (tabId === 'map' || activeTab === 'map') {
       setMapReady(false);
-      hasCenteredOnUserRef.current = false;
     }
 
     setActiveTab(tabId);
   };
+
+  useEffect(() => {
+    hasCenteredOnUserRef.current = false;
+  }, [activeTab]);
 
   const renderNavigation = () => (
     <View
@@ -384,7 +388,7 @@ function SmartHealthApp() {
       ]}
     >
       {TABS.map((tab) => (
-        <TouchableOpacity
+        <AnimatedPressable
           key={tab.id}
           accessibilityRole="tab"
           accessibilityState={{
@@ -411,7 +415,7 @@ function SmartHealthApp() {
           >
             {tab.label}
           </Text>
-        </TouchableOpacity>
+        </AnimatedPressable>
       ))}
     </View>
   );
@@ -445,7 +449,7 @@ function SmartHealthApp() {
         </Text>
       )}
 
-      <TouchableOpacity
+      <AnimatedPressable
         accessibilityRole="button"
         disabled={isLocating}
         onPress={handleTrackingPress}
@@ -468,7 +472,7 @@ function SmartHealthApp() {
               ? 'Coba lagi'
               : 'Aktifkan lokasi'}
         </Text>
-      </TouchableOpacity>
+      </AnimatedPressable>
     </View>
   );
 
@@ -635,27 +639,32 @@ function SmartHealthApp() {
   // ==========================================
 
   const renderDocumentsPage = () => (
-    <ScrollView
+    <KeyboardAvoidingView
       style={styles.page}
-      contentContainerStyle={[
-        styles.pageContent,
-        isTablet && styles.tabletPageContent,
-      ]}
-      nestedScrollEnabled
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
-      <Text style={styles.pageTitle}>
-        Dokumen Medis
-      </Text>
+      <ScrollView
+        style={styles.page}
+        contentContainerStyle={[
+          styles.pageContent,
+          isTablet && styles.tabletPageContent,
+        ]}
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <Text style={styles.pageTitle}>
+          Dokumen Medis
+        </Text>
 
-      <Text style={styles.pageDescription}>
-        Penyimpanan dokumen dan foto secara lokal
-        menggunakan Expo FileSystem.
-      </Text>
+        <Text style={styles.pageDescription}>
+          Penyimpanan dokumen dan foto secara lokal
+          menggunakan Expo FileSystem.
+        </Text>
 
-      <MedicalDocuments />
-    </ScrollView>
+        <MedicalDocuments />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 
   // ==========================================
@@ -734,9 +743,7 @@ function SmartHealthApp() {
       </View>
 
       {isLoadingAlerts ? (
-        <Text style={styles.emptyText}>
-          Memuat notifikasi...
-        </Text>
+        <AlertSkeleton />
       ) : medicalAlerts.length === 0 ? (
         <View style={styles.alertEmptyCard}>
           <Text style={styles.alertEmptyTitle}>
@@ -865,13 +872,19 @@ function SmartHealthApp() {
         style={[
           styles.header,
           isLandscape && styles.compactHeader,
+          isLandscape && styles.landscapeHeader,
         ]}
       >
         <Text style={styles.appTitle}>
           Smart Health
         </Text>
 
-        <Text style={styles.appSubtitle}>
+        <Text
+          style={[
+            styles.appSubtitle,
+            isLandscape && styles.landscapeSubtitle,
+          ]}
+        >
           Emergency Response System
         </Text>
       </View>
@@ -926,6 +939,12 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
 
+  landscapeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+
   appTitle: {
     fontSize: 24,
     fontWeight: '800',
@@ -936,6 +955,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#718391',
     marginTop: 3,
+  },
+
+  landscapeSubtitle: {
+    marginTop: 0,
   },
 
   mainLayout: {
