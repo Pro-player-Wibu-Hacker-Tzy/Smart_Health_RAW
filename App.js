@@ -1,4 +1,3 @@
-
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -12,6 +11,8 @@ import {
   useWindowDimensions,
   KeyboardAvoidingView,
 } from 'react-native';
+
+import NetInfo from '@react-native-community/netinfo';
 
 import {
   SafeAreaProvider,
@@ -31,6 +32,16 @@ import {
 import MedicalDocuments from './src/components/MedicalDocuments';
 import SecureStorageTest from './src/components/SecureStorageTest';
 
+import {
+  getCachedMedicalAlerts,
+  fetchMedicalAlerts,
+  subscribeToMedicalAlerts,
+} from './src/services/medicalAlertService';
+
+// ==========================================
+// KONFIGURASI APLIKASI
+// ==========================================
+
 const DEFAULT_REGION = {
   latitude: -6.2088,
   longitude: 106.8456,
@@ -41,8 +52,13 @@ const DEFAULT_REGION = {
 const TABS = [
   { id: 'map', label: 'Peta' },
   { id: 'documents', label: 'Dokumen' },
+  { id: 'alerts', label: 'Notifikasi' },
   { id: 'secure', label: 'Secure Storage' },
 ];
+
+// ==========================================
+// KOMPONEN UTAMA
+// ==========================================
 
 export default function App() {
   return (
@@ -63,10 +79,20 @@ function SmartHealthApp() {
   const hasCenteredOnUserRef = useRef(false);
   const hasCreatedDemoMarkersRef = useRef(false);
 
+  // State navigasi dan peta
   const [activeTab, setActiveTab] = useState('map');
   const [demoMarkers, setDemoMarkers] = useState([]);
   const [mapReady, setMapReady] = useState(false);
 
+  // State notifikasi medis
+  const [medicalAlerts, setMedicalAlerts] = useState([]);
+  const [isLoadingAlerts, setIsLoadingAlerts] = useState(true);
+  const [alertError, setAlertError] = useState(null);
+
+  // State koneksi internet
+  const [isOnline, setIsOnline] = useState(null);
+
+  // Hook pelacakan lokasi
   const {
     distanceInterval,
     error,
@@ -77,6 +103,10 @@ function SmartHealthApp() {
     startTracking,
     stopTracking,
   } = useLocationTracking();
+
+  // ==========================================
+  // LOKASI PENGGUNA
+  // ==========================================
 
   const currentCoordinate = useMemo(() => {
     if (!location) return null;
@@ -140,6 +170,179 @@ function SmartHealthApp() {
     }));
   }, [currentCoordinate, demoMarkers]);
 
+  // ==========================================
+  // OFFLINE FALLBACK + SUPABASE REALTIME
+  // ==========================================
+
+  useEffect(() => {
+    let isMounted = true;
+    let unsubscribeNetwork = null;
+    let isSyncing = false;
+    let previousOnlineStatus = null;
+
+    // Menggabungkan notifikasi tanpa duplikasi
+    const mergeAlerts = (existingAlerts, newAlerts) => {
+      const alertMap = new Map();
+
+      [...newAlerts, ...existingAlerts].forEach((alert) => {
+        if (alert && alert.id) {
+          alertMap.set(alert.id, alert);
+        }
+      });
+
+      return Array.from(alertMap.values()).sort(
+        (a, b) =>
+          new Date(b.created_at || 0) -
+          new Date(a.created_at || 0)
+      );
+    };
+
+    // Sinkronisasi notifikasi dari Supabase
+    const synchronizeAlerts = async () => {
+      if (!isMounted || isSyncing) return;
+
+      isSyncing = true;
+
+      try {
+        const latestAlerts = await fetchMedicalAlerts();
+
+        if (!isMounted) return;
+
+        setMedicalAlerts((previousAlerts) =>
+          mergeAlerts(previousAlerts, latestAlerts)
+        );
+
+        setAlertError(null);
+      } catch (syncError) {
+        console.error(
+          'Gagal sinkronisasi notifikasi:',
+          syncError
+        );
+
+        if (isMounted) {
+          setAlertError(
+            'Gagal memperbarui data. Notifikasi tersimpan tetap ditampilkan.'
+          );
+        }
+      } finally {
+        isSyncing = false;
+
+        if (isMounted) {
+          setIsLoadingAlerts(false);
+        }
+      }
+    };
+
+    // Berlangganan notifikasi realtime Supabase
+    const unsubscribeRealtime = subscribeToMedicalAlerts(
+      (newAlert) => {
+        if (!isMounted || !newAlert) return;
+
+        setMedicalAlerts((previousAlerts) =>
+          mergeAlerts(previousAlerts, [newAlert])
+        );
+      }
+    );
+
+    // Inisialisasi cache dan koneksi internet
+    const initializeOfflineFallback = async () => {
+      try {
+        // 1. Ambil notifikasi dari cache lokal
+        const cachedAlerts = await getCachedMedicalAlerts();
+
+        if (!isMounted) return;
+
+        const validCachedAlerts = Array.isArray(cachedAlerts)
+          ? cachedAlerts
+          : [];
+
+        setMedicalAlerts(validCachedAlerts);
+        setIsLoadingAlerts(false);
+
+        // 2. Periksa koneksi internet saat aplikasi dibuka
+        const networkState = await NetInfo.fetch();
+
+        if (!isMounted) return;
+
+        const online =
+          networkState.isConnected === true &&
+          networkState.isInternetReachable !== false;
+
+        setIsOnline(online);
+        previousOnlineStatus = online;
+
+        // 3. Sinkronisasi apabila tersedia internet
+        if (online) {
+          await synchronizeAlerts();
+        } else {
+          setAlertError(null);
+        }
+
+        if (!isMounted) return;
+
+        // 4. Pantau perubahan koneksi internet
+        unsubscribeNetwork = NetInfo.addEventListener(
+          (state) => {
+            if (!isMounted) return;
+
+            const currentlyOnline =
+              state.isConnected === true &&
+              state.isInternetReachable !== false;
+
+            setIsOnline(currentlyOnline);
+
+            // Ketika koneksi terputus
+            if (!currentlyOnline) {
+              setAlertError(null);
+              previousOnlineStatus = false;
+              return;
+            }
+
+            // Sinkronisasi ketika koneksi kembali
+            const connectionRestored =
+              previousOnlineStatus !== true;
+
+            previousOnlineStatus = true;
+
+            if (connectionRestored) {
+              synchronizeAlerts();
+            }
+          }
+        );
+      } catch (cacheError) {
+        console.error(
+          'Gagal menginisialisasi offline fallback:',
+          cacheError
+        );
+
+        if (isMounted) {
+          setAlertError(
+            'Gagal membaca penyimpanan notifikasi lokal.'
+          );
+
+          setIsLoadingAlerts(false);
+        }
+      }
+    };
+
+    initializeOfflineFallback();
+
+    // 5. Membersihkan listener ketika komponen dilepas
+    return () => {
+      isMounted = false;
+
+      if (unsubscribeNetwork) {
+        unsubscribeNetwork();
+      }
+
+      unsubscribeRealtime();
+    };
+  }, []);
+
+  // ==========================================
+  // STATUS LOKASI
+  // ==========================================
+
   const locationStatus = isLocating
     ? 'Meminta izin lokasi...'
     : isTracking
@@ -156,6 +359,10 @@ function SmartHealthApp() {
     }
   };
 
+  // ==========================================
+  // NAVIGASI
+  // ==========================================
+
   const handleTabChange = (tabId) => {
     if (tabId === activeTab) return;
 
@@ -167,7 +374,6 @@ function SmartHealthApp() {
     setActiveTab(tabId);
   };
 
-  // Navigasi responsif
   const renderNavigation = () => (
     <View
       style={[
@@ -210,7 +416,10 @@ function SmartHealthApp() {
     </View>
   );
 
-  // Card status lokasi
+  // ==========================================
+  // CARD STATUS LOKASI
+  // ==========================================
+
   const renderStatusCard = () => (
     <View style={styles.statusCard}>
       <View style={styles.statusHeader}>
@@ -263,7 +472,10 @@ function SmartHealthApp() {
     </View>
   );
 
-  // Card informasi jarak
+  // ==========================================
+  // CARD INFORMASI JARAK
+  // ==========================================
+
   const renderDistanceCard = () => (
     <View style={styles.bottomCard}>
       <Text style={styles.cardTitle}>
@@ -314,7 +526,10 @@ function SmartHealthApp() {
     </View>
   );
 
-  // MapView tidak diletakkan di dalam ScrollView
+  // ==========================================
+  // PETA INTERAKTIF
+  // ==========================================
+
   const renderMap = () => (
     <View style={styles.mapContainer}>
       {Platform.OS === 'web' ? (
@@ -380,7 +595,10 @@ function SmartHealthApp() {
     </View>
   );
 
-  // Halaman peta responsif
+  // ==========================================
+  // HALAMAN PETA RESPONSIF
+  // ==========================================
+
   const renderMapPage = () => (
     <View
       style={[
@@ -412,7 +630,10 @@ function SmartHealthApp() {
     </View>
   );
 
-  // Halaman dokumen
+  // ==========================================
+  // HALAMAN DOKUMEN MEDIS
+  // ==========================================
+
   const renderDocumentsPage = () => (
     <ScrollView
       style={styles.page}
@@ -437,7 +658,167 @@ function SmartHealthApp() {
     </ScrollView>
   );
 
-  // Halaman Secure Storage
+  // ==========================================
+  // HALAMAN NOTIFIKASI MEDIS
+  // ==========================================
+
+  const renderAlertsPage = () => (
+    <ScrollView
+      style={styles.page}
+      contentContainerStyle={[
+        styles.pageContent,
+        isTablet && styles.tabletPageContent,
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.pageTitle}>
+        Notifikasi Medis
+      </Text>
+
+      <Text style={styles.pageDescription}>
+        Informasi dan peringatan medis secara realtime
+        melalui Supabase.
+      </Text>
+
+      {/* Indikator koneksi internet */}
+      <View
+        style={[
+          styles.connectionBanner,
+          isOnline === false && styles.offlineBanner,
+          isOnline === true && styles.onlineBanner,
+        ]}
+      >
+        <View
+          style={[
+            styles.connectionDot,
+            isOnline === false && styles.offlineDot,
+            isOnline === true && styles.onlineDot,
+          ]}
+        />
+
+        <Text style={styles.connectionText}>
+          {isOnline === null
+            ? 'Memeriksa koneksi...'
+            : isOnline
+              ? 'Online - Data tersinkronisasi'
+              : 'Offline - Menampilkan data tersimpan'}
+        </Text>
+      </View>
+
+      {/* Peringatan sinkronisasi */}
+      {alertError && (
+        <View style={styles.alertWarningCard}>
+          <Text style={styles.alertWarningText}>
+            {alertError}
+          </Text>
+        </View>
+      )}
+
+      {/* Ringkasan notifikasi */}
+      <View style={styles.alertSummary}>
+        <View>
+          <Text style={styles.alertSummaryTitle}>
+            Total Notifikasi
+          </Text>
+
+          <Text style={styles.alertSummaryCount}>
+            {medicalAlerts.length}
+          </Text>
+        </View>
+
+        <View style={styles.alertSummaryIcon}>
+          <Text style={styles.alertSummaryIconText}>
+            !
+          </Text>
+        </View>
+      </View>
+
+      {isLoadingAlerts ? (
+        <Text style={styles.emptyText}>
+          Memuat notifikasi...
+        </Text>
+      ) : medicalAlerts.length === 0 ? (
+        <View style={styles.alertEmptyCard}>
+          <Text style={styles.alertEmptyTitle}>
+            Belum Ada Notifikasi
+          </Text>
+
+          <Text style={styles.alertEmptyMessage}>
+            Notifikasi medis yang masuk akan ditampilkan di sini.
+          </Text>
+        </View>
+      ) : (
+        medicalAlerts.map((alert) => {
+          const severity = (
+            alert.severity || 'info'
+          ).toLowerCase();
+
+          const severityColor =
+            severity === 'critical'
+              ? '#B42318'
+              : severity === 'warning'
+                ? '#B54708'
+                : '#087E8B';
+
+          const severityBackground =
+            severity === 'critical'
+              ? '#FEE4E2'
+              : severity === 'warning'
+                ? '#FEF0C7'
+                : '#E0F2F1';
+
+          return (
+            <View
+              key={alert.id}
+              style={[
+                styles.alertCard,
+                { borderLeftColor: severityColor },
+              ]}
+            >
+              <View style={styles.alertHeader}>
+                <Text style={styles.alertTitle}>
+                  {alert.title}
+                </Text>
+
+                <View
+                  style={[
+                    styles.alertSeverityBadge,
+                    { backgroundColor: severityBackground },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.alertSeverity,
+                      { color: severityColor },
+                    ]}
+                  >
+                    {severity.toUpperCase()}
+                  </Text>
+                </View>
+              </View>
+
+              <Text style={styles.alertMessage}>
+                {alert.message}
+              </Text>
+
+              <View style={styles.alertDivider} />
+
+              <Text style={styles.alertDate}>
+                {alert.created_at
+                  ? new Date(alert.created_at).toLocaleString('id-ID')
+                  : 'Waktu tidak tersedia'}
+              </Text>
+            </View>
+          );
+        })
+      )}
+    </ScrollView>
+  );
+
+  // ==========================================
+  // HALAMAN SECURE STORAGE
+  // ==========================================
+
   const renderSecurePage = () => (
     <KeyboardAvoidingView
       style={styles.page}
@@ -467,6 +848,10 @@ function SmartHealthApp() {
       </ScrollView>
     </KeyboardAvoidingView>
   );
+
+  // ==========================================
+  // TAMPILAN UTAMA APLIKASI
+  // ==========================================
 
   return (
     <SafeAreaView
@@ -506,6 +891,9 @@ function SmartHealthApp() {
           {activeTab === 'documents' &&
             renderDocumentsPage()}
 
+          {activeTab === 'alerts' &&
+            renderAlertsPage()}
+
           {activeTab === 'secure' &&
             renderSecurePage()}
         </View>
@@ -515,6 +903,10 @@ function SmartHealthApp() {
     </SafeAreaView>
   );
 }
+
+// ==========================================
+// STYLE APLIKASI
+// ==========================================
 
 const styles = StyleSheet.create({
   container: {
@@ -793,6 +1185,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
+  // Style halaman
   pageContent: {
     padding: 16,
     paddingBottom: 24,
@@ -819,6 +1212,194 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
 
+  // Style indikator koneksi
+  connectionBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 14,
+  },
+
+  onlineBanner: {
+    backgroundColor: '#DCFCE7',
+  },
+
+  offlineBanner: {
+    backgroundColor: '#FEF0C7',
+  },
+
+  connectionDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    marginRight: 9,
+    backgroundColor: '#718391',
+  },
+
+  onlineDot: {
+    backgroundColor: '#16A34A',
+  },
+
+  offlineDot: {
+    backgroundColor: '#D97706',
+  },
+
+  connectionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#18364A',
+    flex: 1,
+  },
+
+  alertWarningCard: {
+    backgroundColor: '#FEF0C7',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+
+  alertWarningText: {
+    color: '#92400E',
+    fontSize: 12,
+    lineHeight: 18,
+  },
+
+  // Style ringkasan notifikasi
+  alertSummary: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    elevation: 2,
+  },
+
+  alertSummaryTitle: {
+    fontSize: 12,
+    color: '#718391',
+    fontWeight: '600',
+  },
+
+  alertSummaryCount: {
+    fontSize: 28,
+    color: '#18364A',
+    fontWeight: '800',
+    marginTop: 4,
+  },
+
+  alertSummaryIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E0F2F1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  alertSummaryIconText: {
+    fontSize: 25,
+    fontWeight: '800',
+    color: '#087E8B',
+  },
+
+  // Style kartu notifikasi
+  alertCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+    borderLeftWidth: 5,
+    elevation: 2,
+  },
+
+  alertHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+
+  alertTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#18364A',
+  },
+
+  alertSeverityBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+
+  alertSeverity: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+
+  alertMessage: {
+    fontSize: 13,
+    color: '#29485A',
+    lineHeight: 20,
+    marginTop: 10,
+  },
+
+  alertDivider: {
+    height: 1,
+    backgroundColor: '#EDF2F5',
+    marginTop: 12,
+  },
+
+  alertDate: {
+    fontSize: 11,
+    color: '#718391',
+    marginTop: 10,
+  },
+
+  alertEmptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    padding: 20,
+    alignItems: 'center',
+  },
+
+  alertEmptyTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#18364A',
+  },
+
+  alertEmptyMessage: {
+    fontSize: 12,
+    color: '#718391',
+    textAlign: 'center',
+    lineHeight: 19,
+    marginTop: 8,
+  },
+
+  alertErrorCard: {
+    backgroundColor: '#FEE4E2',
+    borderRadius: 12,
+    padding: 16,
+  },
+
+  alertErrorTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#B42318',
+  },
+
+  alertErrorMessage: {
+    fontSize: 12,
+    color: '#912018',
+    lineHeight: 19,
+    marginTop: 6,
+  },
+
+  // Style navigasi
   navigation: {
     backgroundColor: '#FFFFFF',
     flexShrink: 0,
@@ -880,6 +1461,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
+  // Tampilan web
   webFallback: {
     flex: 1,
     alignItems: 'center',

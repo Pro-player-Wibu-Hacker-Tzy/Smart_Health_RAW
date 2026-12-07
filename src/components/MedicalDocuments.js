@@ -1,11 +1,11 @@
-
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Image,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -21,23 +21,95 @@ import {
   deleteDocument,
 } from '../services/fileStorage';
 
+// RxJS
+import { Subject, from, of } from 'rxjs';
+import {
+  debounceTime,
+  distinctUntilChanged,
+  switchMap,
+  map,
+  catchError,
+} from 'rxjs/operators';
+
 export default function MedicalDocuments() {
   const [documents, setDocuments] = useState([]);
+  const [filteredDocuments, setFilteredDocuments] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [searchText, setSearchText] = useState('');
+
+  // Subject untuk menerima kata kunci pencarian
+  const searchSubject = useRef(new Subject());
+  const searchQueryRef = useRef('');
 
   // Memuat daftar dokumen
   const loadDocuments = useCallback(async () => {
     try {
       const result = await getDocuments();
+
       setDocuments(result);
+
+      // Perbarui hasil pencarian setelah daftar berubah
+      searchSubject.current.next(searchQueryRef.current);
     } catch (error) {
       Alert.alert('Error', error.message);
     }
   }, []);
 
+  // RxJS Search Pipeline
+  useEffect(() => {
+    const subscription = searchSubject.current
+      .pipe(
+        // Menunggu pengguna berhenti mengetik
+        debounceTime(350),
+
+        // Mengabaikan kata kunci yang sama
+        distinctUntilChanged(),
+
+        // Mengganti pencarian sebelumnya
+        switchMap((query) =>
+          from(getDocuments()).pipe(
+            map((items) => {
+              const keyword = query.trim().toLowerCase();
+
+              if (!keyword) {
+                return items;
+              }
+
+              return items.filter((document) =>
+                document.name.toLowerCase().includes(keyword)
+              );
+            }),
+
+            // Menangani kegagalan pencarian
+            catchError((error) => {
+              console.error('Search error:', error);
+              return of([]);
+            })
+          )
+        )
+      )
+      .subscribe((result) => {
+        setFilteredDocuments(result);
+      });
+
+    // Pencarian awal
+    searchSubject.current.next(searchQueryRef.current);
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [documents]);
+
   useEffect(() => {
     loadDocuments();
   }, [loadDocuments]);
+
+  // Menangani perubahan kata kunci
+  const handleSearch = (value) => {
+    setSearchText(value);
+    searchQueryRef.current = value;
+    searchSubject.current.next(value);
+  };
 
   // Menyimpan dokumen ke sandbox aplikasi
   const handleSaveDocument = async (asset) => {
@@ -142,6 +214,17 @@ export default function MedicalDocuments() {
         <Text style={styles.info}>Menyimpan dokumen...</Text>
       )}
 
+      {/* Pencarian dokumen dengan RxJS */}
+      <TextInput
+        style={styles.searchInput}
+        placeholder="Cari nama dokumen medis..."
+        placeholderTextColor="#8A9AA5"
+        value={searchText}
+        onChangeText={handleSearch}
+        autoCapitalize="none"
+        clearButtonMode="while-editing"
+      />
+
       <View style={styles.listHeader}>
         <Text style={styles.listTitle}>
           Dokumen Tersimpan ({documents.length})
@@ -153,12 +236,14 @@ export default function MedicalDocuments() {
       </View>
 
       <ScrollView style={styles.documentList}>
-        {documents.length === 0 ? (
+        {filteredDocuments.length === 0 ? (
           <Text style={styles.empty}>
-            Belum ada dokumen medis tersimpan.
+            {searchText.trim()
+              ? 'Dokumen yang dicari tidak ditemukan.'
+              : 'Belum ada dokumen medis tersimpan.'}
           </Text>
         ) : (
-          documents.map((document) => (
+          filteredDocuments.map((document) => (
             <View key={document.uri} style={styles.documentItem}>
               <Image
                 source={{ uri: document.uri }}
@@ -242,6 +327,17 @@ const styles = StyleSheet.create({
     color: '#087E8B',
     fontSize: 12,
     marginTop: 10,
+  },
+  searchInput: {
+    backgroundColor: '#F4F7F9',
+    borderColor: '#E1E9EE',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    marginTop: 16,
+    color: '#18364A',
+    fontSize: 13,
   },
   listHeader: {
     flexDirection: 'row',
